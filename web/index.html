@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><title>MCP 网关</title>
+<link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script>
+</head>
+<body>
+<header class="toolbar"><div class="toolbar-inner"><a href="/" class="brand"><span class="app-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.4"/><rect x="15" y="15" width="6" height="6" rx="1.4"/><path d="M9 6h5a4 4 0 0 1 4 4v5M6 9v5a4 4 0 0 0 4 4h5"/></svg></span>MCP 网关</a><span id="runtime" class="runtime"><i></i><span>正在连接</span></span></div></header>
+<main>
+<section aria-labelledby="connection-title" class="connection"><div class="section-heading"><h1 id="connection-title">本机网关</h1><span id="version" class="version"></span></div>
+<div class="entry"><div><div class="label">Streamable HTTP</div><code id="endpoint">正在读取地址</code></div><div class="entry-actions"><button type="button" id="token-open" title="管理 HTTP 令牌" disabled>HTTP 令牌</button><button type="button" id="copy" class="icon" title="复制地址" aria-label="复制地址" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button></div></div>
+<div class="metrics"><div><span id="online">—</span><span>已连接</span></div><div><span id="offline">—</span><span>未连接</span></div><div><span id="tools">—</span><span>可用工具</span></div></div></section>
+<section aria-labelledby="upstreams-title" class="upstreams"><div class="section-heading"><h2 id="upstreams-title">上游服务</h2><button id="add" type="button" class="primary" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加服务</button></div>
+<ul id="servers" class="servers"><li class="empty">正在读取上游服务</li></ul></section>
+<div id="feedback" role="status" class="feedback"></div>
+</main>
+<dialog id="editor" aria-labelledby="editor-title"><form id="service-form"><h2 id="editor-title">添加服务</h2>
+<label for="name">服务名称</label><input id="name" name="name" required maxlength="48" pattern="[a-z][a-z0-9]*(?:-[a-z0-9]+)*" placeholder="例如 notes" autocomplete="off">
+<label for="transport">传输方式</label><select id="transport" name="transport"><option value="http">Streamable HTTP</option><option value="stdio">stdio</option><option value="sse">SSE</option></select>
+<div id="remote-fields"><label for="url">服务地址</label><input id="url" name="url" type="url" placeholder="https://" required><details><summary>请求头</summary><label for="headers">请求头（JSON 对象）</label><textarea id="headers" name="headers" rows="3" spellcheck="false" autocomplete="off"></textarea></details></div>
+<div id="local-fields" hidden><label for="command">可执行程序</label><input id="command" name="command" autocomplete="off"><label for="args">启动参数（JSON 数组）</label><textarea id="args" name="args" rows="2" spellcheck="false"></textarea><details><summary>环境变量和工作目录</summary><label for="env">环境变量（JSON 对象）</label><textarea id="env" name="env" rows="2" spellcheck="false" autocomplete="off"></textarea><label for="cwd">工作目录</label><input id="cwd" name="cwd" autocomplete="off"></details></div>
+<label for="admin">管理令牌</label><input id="admin" name="admin" type="password" required autocomplete="off"><p id="form-error" role="alert"></p>
+<div class="actions"><button id="cancel" type="button">取消</button><button id="save" type="submit" class="primary">添加</button></div></form></dialog>
+<dialog id="remove-dialog" aria-labelledby="remove-title"><form id="remove-form"><h2 id="remove-title">移除服务</h2><p id="remove-name"></p><label for="remove-token">管理令牌</label><input id="remove-token" type="password" required autocomplete="off"><p id="remove-error" role="alert"></p><div class="actions"><button id="remove-cancel" type="button">取消</button><button id="remove-submit" type="submit" class="danger">移除</button></div></form></dialog>
+<dialog id="token-dialog" aria-labelledby="token-title"><form id="token-form"><h2 id="token-title">HTTP 令牌</h2>
+<label for="token-admin">管理令牌</label><input id="token-admin" type="password" required autocomplete="off" aria-describedby="token-error">
+<div id="token-result" hidden><label for="token-value">当前 HTTP 令牌</label><div class="token-field"><input id="token-value" type="text" readonly spellcheck="false" autocomplete="off"><button id="token-copy" type="button" class="icon" title="复制令牌" aria-label="复制令牌"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button></div></div>
+<p id="token-error" role="alert"></p><p id="token-result-status" role="status" class="label"></p>
+<div class="actions"><button id="token-close" type="button">关闭</button><button id="token-view" type="submit" class="primary">查看令牌</button><button id="token-rotate" type="button" class="danger" disabled>随机轮换</button></div></form></dialog>
+</body></html>

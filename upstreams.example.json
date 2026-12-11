@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "local-example": {
+      "type": "stdio",
+      "command": "C:\\Tools\\example-mcp-server.exe",
+      "args": ["serve"],
+      "startupTimeoutMs": 30000,
+      "callTimeoutMs": 60000
+    },
+    "remote-example": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp"
+    }
+  }
+}
