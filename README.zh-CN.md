@@ -20,6 +20,7 @@ macOS / Linux 使用 `go build -trimpath -o go-mcp-proxy .` 和 `./go-mcp-proxy 
 - `stdio` 上游填写可执行程序、参数数组，可选环境变量和工作目录。
 - Streamable HTTP 或 SSE 上游填写地址和所需请求头；仅接受 HTTPS 或回环地址上的 HTTP。
 - 添加时可以取消「添加后立即启用」。列表开关可随时启停服务，停用后保留配置、停止连接并撤下对应工具、提示和资源。也可在 `mcpServers` 的对应服务中设置 `"disabled": true`。省略时默认启用，停用不计入连接故障。
+- 「全部」「已启动」「未启用」按开关状态筛选。「已启动」也包含暂时未连接、正在重试的服务。
 - 可参考 [上游配置样例](upstreams.example.json)。把样例的 `mcpServers` 合并到本机配置，替换示例内容，保留自动生成的令牌。完整字段见 [英文配置表](README.md#configuration)。
 
 ## 连接客户端

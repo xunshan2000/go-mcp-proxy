@@ -27,3 +27,11 @@ dialog{width:min(100% - 2rem,30rem);max-height:calc(100dvh - 2rem);padding:1.3re
 @media(max-width:40rem){.server{grid-template-columns:minmax(0,1fr) auto 3rem 2.75rem;column-gap:.5rem;padding-inline:.5rem}.metrics>div{padding-inline:.4rem}}
 @media(max-width:30rem){.entry{flex-wrap:wrap}.entry-actions{margin-inline-start:auto}.server{grid-template-columns:minmax(0,1fr) 3rem 2.75rem;row-gap:0;padding:.6rem}.state{grid-row:2;grid-column:1}.switch,.server button.icon{grid-row:1/3}.switch{grid-column:2}.server button.icon{grid-column:3}.metrics>div{padding-inline:.25rem}}
 @media(prefers-reduced-motion:reduce){.switch::before,.switch::after{transition:none}}
+.upstreams .section-heading{margin-block-end:.25rem}
+.server-tabs{display:flex;gap:1.5rem;border-bottom:1px solid var(--line);margin-block-end:.75rem}
+.server-tabs button{padding:0 .25rem;gap:.45rem;background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);white-space:nowrap}
+.server-tabs button:hover,.server-tabs [aria-selected=true]{color:var(--blue)}
+.server-tabs [aria-selected=true]{border-bottom-color:currentColor}
+.server-tabs span{font-size:.75rem;font-variant-numeric:tabular-nums;min-width:1.55rem;padding:0 .35rem;border-radius:1rem;background:var(--line)}
+.server-tabs [aria-selected=true] span{background:var(--soft)}
+@media(max-width:30rem){.server-tabs{gap:.5rem;justify-content:space-between}.server-tabs button{gap:.3rem;padding:0 .1rem}}

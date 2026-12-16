@@ -8,6 +8,9 @@ let lastInventory = '';
 let selected = '';
 let statusRequest;
 const switching = new Set();
+const tabs = [...document.querySelectorAll('.server-tabs [role=tab]')];
+let currentTab = $('tab-all');
+let inventory;
 let online = false;
 const trash = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 function span(text, className = '') {
@@ -22,14 +25,38 @@ function flash(text) {
   $('feedback').textContent = text;
   if (text) feedbackTimeout = setTimeout(() => { $('feedback').textContent = ''; }, 3500);
 }
-function render(items, editable) {
-  const serialized = JSON.stringify([items, editable, [...switching]]);
+function selectTab(tab) {
+  currentTab.tabIndex = -1;
+  currentTab.setAttribute('aria-selected', 'false');
+  currentTab = tab;
+  tab.tabIndex = 0;
+  tab.setAttribute('aria-selected', 'true');
+  $('server-panel').setAttribute('aria-labelledby', tab.id);
+  tab.focus({preventScroll:true});
+  if (inventory) render();
+}
+tabs.forEach((tab, index) => {
+  tab.addEventListener('click', () => selectTab(tab));
+  tab.addEventListener('keydown', event => {
+    const target = {ArrowLeft:index-1, ArrowRight:index+1, Home:0, End:tabs.length-1}[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    selectTab(tabs[(target + tabs.length) % tabs.length]);
+  });
+});
+function render() {
+  const editable = online && inventory.editable;
+  const items = inventory.servers.filter(item => currentTab.id === 'tab-all' ||
+    (currentTab.id === 'tab-disabled' ? item.disabled : !item.disabled));
+  const serialized = JSON.stringify([currentTab.id, items, editable, [...switching]]);
   if (lastInventory === serialized) return;
   lastInventory = serialized;
   const active = elements.contains(document.activeElement) && document.activeElement.id;
   const fragment = document.createDocumentFragment();
   if (!items.length) {
-    const li = document.createElement('li'); li.className = 'empty'; li.textContent = '还没有上游服务'; fragment.append(li);
+    const li = document.createElement('li'); li.className = 'empty';
+    li.textContent = {'tab-all':'还没有上游服务','tab-enabled':'暂无已启动的服务','tab-disabled':'暂无未启用的服务'}[currentTab.id];
+    fragment.append(li);
   }
   for (const item of items) {
     const li = document.createElement('li'); li.className = 'server';
@@ -46,7 +73,7 @@ function render(items, editable) {
     toggle.disabled = !editable || pending;
     toggle.addEventListener('click', async () => {
       switching.add(item.name);
-      render(items, editable);
+      render();
       try {
         await mutate('PATCH', item.name, {disabled:!item.disabled});
         flash(`已${item.disabled ? '启用' : '停用'} ${item.name}`);
@@ -54,7 +81,7 @@ function render(items, editable) {
       finally {
         switching.delete(item.name);
         await update();
-        if (document.activeElement === document.body) $(toggle.id)?.focus({preventScroll:true});
+        if (document.activeElement === document.body) ($(toggle.id) ?? currentTab).focus({preventScroll:true});
       }
     });
     const button = document.createElement('button');
@@ -82,11 +109,15 @@ async function update() {
     $('token-open').disabled = !data.editable;
     $('online').textContent = data.servers.filter((s) => s.ready).length;
     $('offline').textContent = data.servers.filter((s) => !s.ready && !s.disabled).length;
-    $('disabled').textContent = data.servers.filter((s) => s.disabled).length;
+    const disabled = data.servers.filter(s => s.disabled).length;
+    $('disabled').textContent = disabled;
+    $('all-count').textContent = data.servers.length;
+    $('enabled-count').textContent = data.servers.length - disabled;
+    $('disabled-count').textContent = disabled;
     $('tools').textContent = data.servers.reduce((n,s) => n+s.tools,0);
     const runtime = $('runtime'); runtime.dataset.state = 'online'; runtime.lastElementChild.textContent = '网关运行中';
     if (!online && $('feedback').textContent === '无法读取网关状态') flash('');
-    online = true; render(data.servers, data.editable);
+    online = true; inventory = data; render();
   } catch {
     if (request.signal.aborted) return;
     online = false;

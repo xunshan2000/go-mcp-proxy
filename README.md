@@ -19,7 +19,7 @@ On macOS or Linux, build with `go build -trimpath -o go-mcp-proxy .` and run `./
 2. Choose **添加服务** (Add server). Supported Windows browsers running as the gateway user can manage the dashboard directly at its configured IPv4 loopback address. Otherwise, enter `adminToken` from the local file when prompted. For a local process, enter its executable and argument array; for a remote server, enter its endpoint and any required headers. Clear **添加后立即启用** to save a service without starting it.
 3. Register the gateway using [one of the connection methods below](#connect-clients). New upstreams do not need separate client entries. An already connected client may need a refresh if it does not process MCP list-change notifications.
 
-The dashboard uses Simplified Chinese. Each service has an on/off switch. **查看当前令牌** reveals the HTTP token, **随机生成新令牌** generates a preview, and **更新** applies it after confirmation. Closing the dialog discards an unapplied preview.
+The dashboard uses Simplified Chinese. The **全部** (All), **已启动** (Enabled) and **未启用** (Disabled) tabs filter services by their on/off switch. Enabled services include those reconnecting. **查看当前令牌** reveals the HTTP token, **随机生成新令牌** generates a preview, and **更新** applies it after confirmation. Closing the dialog discards an unapplied preview.
 
 ## Connect clients
 
