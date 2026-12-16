@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -8,19 +9,38 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 )
 
 //go:embed web
 var web embed.FS
 
+func localDashboardRequest(r *http.Request, listen string) bool {
+	if r.Host != listen || r.Header.Get("Sec-Fetch-Site") != "same-origin" ||
+		r.Header.Get("X-Gateway-Dashboard") != "1" || r.Header.Get("Authorization") != "" {
+		return false
+	}
+	for name := range r.Header {
+		if name == "Forwarded" || name == "Via" || name == "X-Real-Ip" || strings.HasPrefix(name, "X-Forwarded-") {
+			return false
+		}
+	}
+	client, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil || !client.Addr().IsLoopback() {
+		return false
+	}
+	server, err := netip.ParseAddrPort(listen)
+	return err == nil && server.Addr().IsLoopback() && localDashboardOwner(client, server)
+}
+
 type serverStatus struct {
 	Name      string `json:"name"`
 	Transport string `json:"transport"`
+	Disabled  bool   `json:"disabled"`
 	Ready     bool   `json:"ready"`
 	Tools     int    `json:"tools"`
 }
@@ -28,15 +48,18 @@ type serverStatus struct {
 func (g *gateway) inventory() []serverStatus {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	rows := make([]serverStatus, 0, len(g.workers))
+	rows := make([]serverStatus, 0, len(g.workers)+len(g.disabled))
 	for name, w := range g.workers {
-		rows = append(rows, serverStatus{name, w.spec.Type, w.ready, len(w.published.tools)})
+		rows = append(rows, serverStatus{Name: name, Transport: w.spec.Type, Ready: w.ready, Tools: len(w.published.tools)})
+	}
+	for name, transport := range g.disabled {
+		rows = append(rows, serverStatus{Name: name, Transport: transport, Disabled: true})
 	}
 	slices.SortFunc(rows, func(a, b serverStatus) int { return strings.Compare(a.Name, b.Name) })
 	return rows
 }
 
-func dashboard(g *gateway, path string, cfg config, access *httpAccess) http.Handler {
+func dashboard(life context.Context, g *gateway, path string, cfg config, access *httpAccess) http.Handler {
 	assets, _ := fs.Sub(web, "web")
 	static := http.FileServerFS(assets)
 	mux := http.NewServeMux()
@@ -53,7 +76,6 @@ func dashboard(g *gateway, path string, cfg config, access *httpAccess) http.Han
 			Editable bool           `json:"editable"`
 		}{"http://" + cfg.Listen + "/mcp", gatewayVersion, g.inventory(), cfg.AdminToken != ""})
 	})
-	var mu sync.Mutex
 	admin := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -61,11 +83,13 @@ func dashboard(g *gateway, path string, cfg config, access *httpAccess) http.Han
 				http.Error(w, "管理未启用", http.StatusForbidden)
 				return
 			}
-			if !matchesBearer(r, cfg.AdminToken) {
+			if !matchesBearer(r, cfg.AdminToken) && !localDashboardRequest(r, cfg.Listen) {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				http.Error(w, "管理令牌不正确", http.StatusUnauthorized)
 				return
 			}
+			g.configMu.Lock()
+			defer g.configMu.Unlock()
 			next(w, r)
 		}
 	}
@@ -86,14 +110,29 @@ func dashboard(g *gateway, path string, cfg config, access *httpAccess) http.Han
 		return true
 	}
 	tokenAction := admin(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
 		current, ok := readCurrent(w)
 		if !ok {
 			return
 		}
-		if r.Method == http.MethodPost {
-			current.Token = randomToken()
+		if r.Method == http.MethodPut || r.Method == http.MethodPost {
+			if r.Method == http.MethodPut {
+				var change struct {
+					Current string `json:"current"`
+					Token   string `json:"token"`
+				}
+				if !decodeBody(w, r, &change) || !urlSafeToken.MatchString(change.Token) ||
+					change.Token == current.AdminToken || change.Token == current.Token {
+					http.Error(w, "新令牌无效，请重新生成", http.StatusBadRequest)
+					return
+				}
+				if change.Current != current.Token {
+					http.Error(w, "当前令牌已更改，请重新查看后再更新", http.StatusConflict)
+					return
+				}
+				current.Token = change.Token
+			} else {
+				current.Token = randomToken()
+			}
 			if !save(w, current) {
 				return
 			}
@@ -105,6 +144,7 @@ func dashboard(g *gateway, path string, cfg config, access *httpAccess) http.Han
 		}{current.Token})
 	})
 	mux.HandleFunc("GET /api/token", tokenAction)
+	mux.HandleFunc("PUT /api/token", tokenAction)
 	mux.HandleFunc("POST /api/token", tokenAction)
 	mutate := admin(func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
@@ -112,27 +152,36 @@ func dashboard(g *gateway, path string, cfg config, access *httpAccess) http.Han
 			http.Error(w, "服务名称格式不正确", http.StatusBadRequest)
 			return
 		}
-		mu.Lock()
-		defer mu.Unlock()
 		current, ok := readCurrent(w)
 		if !ok {
 			return
 		}
-		if r.Method == http.MethodDelete {
-			if _, ok := current.Servers[name]; !ok {
+		s, exists := current.Servers[name]
+		switch r.Method {
+		case http.MethodDelete, http.MethodPatch:
+			if !exists {
 				http.NotFound(w, r)
 				return
 			}
-			delete(current.Servers, name)
-		} else {
-			if _, ok := current.Servers[name]; ok {
+			if r.Method == http.MethodDelete {
+				delete(current.Servers, name)
+				break
+			}
+			var patch struct {
+				Disabled *bool `json:"disabled"`
+			}
+			if !decodeBody(w, r, &patch) || patch.Disabled == nil {
+				http.Error(w, "请指定有效的启停状态", http.StatusBadRequest)
+				return
+			}
+			s.Disabled = *patch.Disabled
+			current.Servers[name] = s
+		case http.MethodPost:
+			if exists {
 				http.Error(w, "服务名称已存在", http.StatusConflict)
 				return
 			}
-			var s upstream
-			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
-			d.DisallowUnknownFields()
-			if err := d.Decode(&s); err != nil || !errors.Is(d.Decode(new(any)), io.EOF) {
+			if !decodeBody(w, r, &s) {
 				http.Error(w, "服务配置不是有效的 JSON", http.StatusBadRequest)
 				return
 			}
@@ -143,10 +192,13 @@ func dashboard(g *gateway, path string, cfg config, access *httpAccess) http.Han
 			current.Servers[name] = s
 		}
 		if !save(w, current) {
+			return
 		}
+		g.reconcile(life, current.Servers)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /api/upstreams/{name}", mutate)
+	mux.HandleFunc("PATCH /api/upstreams/{name}", mutate)
 	mux.HandleFunc("DELETE /api/upstreams/{name}", mutate)
 	mountMCP(mux, g, access, cfg.AllowURLToken)
 	protected := http.NewCrossOriginProtection().Handler(mux)
@@ -168,6 +220,12 @@ func dashboard(g *gateway, path string, cfg config, access *httpAccess) http.Han
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		protected.ServeHTTP(w, r)
 	})
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, dest any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	d.DisallowUnknownFields()
+	return d.Decode(dest) == nil && errors.Is(d.Decode(new(any)), io.EOF)
 }
 
 func saveConfig(path string, c config) error {

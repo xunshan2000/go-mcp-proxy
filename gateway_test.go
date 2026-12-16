@@ -62,7 +62,7 @@ func TestGatewayReloadExistingSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	cfg := config{Listen: l.Addr().String(), Token: strings.Repeat("x", 48), Servers: map[string]upstream{
+	cfg := config{Listen: l.Addr().String(), Token: strings.Repeat("x", 48), AdminToken: randomToken(), Servers: map[string]upstream{
 		"alpha": {Type: "http", URL: up.URL, DisableStandaloneSSE: true},
 	}}
 	file := filepath.Join(t.TempDir(), "gateway.json")
@@ -148,6 +148,43 @@ func TestGatewayReloadExistingSession(t *testing.T) {
 	prompt, err := session.GetPrompt(ctx, &mcp.GetPromptParams{Name: "alpha__identify"})
 	if err != nil || prompt.Messages[0].Content.(*mcp.TextContent).Text != "http" {
 		t.Fatalf("prompt: response %v, error %v", prompt, err)
+	}
+	setDisabled := func(disabled bool) {
+		t.Helper()
+		body, err := json.Marshal(map[string]bool{"disabled": disabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPatch, "http://"+cfg.Listen+"/api/upstreams/beta", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+cfg.AdminToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("set disabled=%v: %s", disabled, resp.Status)
+		}
+		current, err := readConfig(file)
+		if err != nil || current.Servers["beta"].Disabled != disabled || current.Servers["beta"].Env["GO_MCP_PROXY_TEST_CHILD"] != "1" {
+			t.Fatalf("failed to persist beta state or preserve its configuration: %v", err)
+		}
+	}
+	setDisabled(true)
+	list("alpha__identify")
+	if ready, unavailable := g.status(); !slices.Equal(ready, []string{"alpha"}) || len(unavailable) != 0 {
+		t.Fatalf("disabled service affected health: %v %v", ready, unavailable)
+	}
+	if _, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "beta__identify"}); err == nil {
+		t.Fatal("disabled tool still callable")
+	}
+	setDisabled(false)
+	list("alpha__identify", "beta__identify")
+	if _, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "beta__identify"}); err != nil {
+		t.Fatalf("re-enabled tool unavailable: %v", err)
 	}
 	if err := os.WriteFile(file, []byte(`{"listen":`), 0600); err != nil {
 		t.Fatal(err)

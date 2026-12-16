@@ -28,6 +28,7 @@ type config struct {
 
 type upstream struct {
 	Type                 string            `json:"type"`
+	Disabled             bool              `json:"disabled,omitzero"`
 	Command              string            `json:"command,omitempty"`
 	Args                 []string          `json:"args,omitempty"`
 	Env                  map[string]string `json:"env,omitempty"`

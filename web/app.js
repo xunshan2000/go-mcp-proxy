@@ -6,7 +6,8 @@ const removal = $('remove-dialog');
 let endpoint = '';
 let lastInventory = '';
 let selected = '';
-let updatePending = false;
+let statusRequest;
+const switching = new Set();
 let online = false;
 const trash = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 function span(text, className = '') {
@@ -15,12 +16,17 @@ function span(text, className = '') {
   el.textContent = text;
   return el;
 }
-function flash(text) { $('feedback').textContent = text; }
+let feedbackTimeout;
+function flash(text) {
+  clearTimeout(feedbackTimeout);
+  $('feedback').textContent = text;
+  if (text) feedbackTimeout = setTimeout(() => { $('feedback').textContent = ''; }, 3500);
+}
 function render(items, editable) {
-  const serialized = JSON.stringify([items, editable]);
+  const serialized = JSON.stringify([items, editable, [...switching]]);
   if (lastInventory === serialized) return;
   lastInventory = serialized;
-  const active = document.activeElement?.dataset.remove;
+  const active = elements.contains(document.activeElement) && document.activeElement.id;
   const fragment = document.createDocumentFragment();
   if (!items.length) {
     const li = document.createElement('li'); li.className = 'empty'; li.textContent = '还没有上游服务'; fragment.append(li);
@@ -29,23 +35,44 @@ function render(items, editable) {
     const li = document.createElement('li'); li.className = 'server';
     const name = document.createElement('div');
     name.append(span(item.name, 'name'), span({http:'Streamable HTTP', stdio:'stdio', sse:'SSE'}[item.transport] ?? item.transport, 'transport'));
-    const state = span('', 'state'); state.dataset.state = item.ready ? 'online' : 'offline';
-    state.append(span('', 'connection-dot'), span(item.ready ? '已连接' : '未连接'));
+    const pending = switching.has(item.name);
+    const state = span('', 'state'); state.dataset.state = item.disabled ? 'disabled' : item.ready ? 'online' : 'offline';
+    state.append(span('', 'connection-dot'), span(pending ? '切换中' : item.disabled ? '已停用' : item.ready ? '已连接' : '未连接'));
+    const toggle = document.createElement('button');
+    toggle.type = 'button'; toggle.className = 'switch'; toggle.id = `toggle-${item.name}`;
+    toggle.setAttribute('role','switch'); toggle.setAttribute('aria-checked',String(!item.disabled));
+    toggle.setAttribute('aria-label', `${item.name} 启用状态`);
+    toggle.title = `${item.disabled ? '启用' : '停用'} ${item.name}`;
+    toggle.disabled = !editable || pending;
+    toggle.addEventListener('click', async () => {
+      switching.add(item.name);
+      render(items, editable);
+      try {
+        await mutate('PATCH', item.name, {disabled:!item.disabled});
+        flash(`已${item.disabled ? '启用' : '停用'} ${item.name}`);
+      } catch (error) { flash(error.message); }
+      finally {
+        switching.delete(item.name);
+        await update();
+        if (document.activeElement === document.body) $(toggle.id)?.focus({preventScroll:true});
+      }
+    });
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'icon'; button.innerHTML = trash;
     button.title = `移除 ${item.name}`; button.setAttribute('aria-label', button.title);
-    button.dataset.remove = item.name; button.disabled = !editable;
+    button.id = `remove-${item.name}`; button.disabled = !editable || pending;
     button.addEventListener('click', () => { selected = item.name; $('remove-name').textContent = item.name; $('remove-form').reset(); $('remove-error').textContent = ''; removal.showModal(); });
-    li.append(name, state, span(`${item.tools} 个工具`, 'count'), button); fragment.append(li);
+    li.append(name, state, span(item.disabled ? '—' : `${item.tools} 个工具`, 'count'), toggle, button); fragment.append(li);
   }
   elements.replaceChildren(fragment);
-  if (active) (elements.querySelector(`[data-remove="${CSS.escape(active)}"]`) ?? $('add')).focus({preventScroll:true});
+  if (active) ($(active) ?? $('add')).focus({preventScroll:true});
 }
 async function update() {
-  if (updatePending) return;
-  updatePending = true;
+  statusRequest?.abort();
+  const request = new AbortController();
+  statusRequest = request;
   try {
-    const response = await fetch('/api/status', {cache:'no-store'});
+    const response = await fetch('/api/status', {cache:'no-store', signal:request.signal});
     if (!response.ok) throw new Error('status unavailable');
     const data = await response.json();
     endpoint = data.endpoint;
@@ -54,12 +81,14 @@ async function update() {
     $('copy').disabled = false; $('add').disabled = !data.editable;
     $('token-open').disabled = !data.editable;
     $('online').textContent = data.servers.filter((s) => s.ready).length;
-    $('offline').textContent = data.servers.filter((s) => !s.ready).length;
+    $('offline').textContent = data.servers.filter((s) => !s.ready && !s.disabled).length;
+    $('disabled').textContent = data.servers.filter((s) => s.disabled).length;
     $('tools').textContent = data.servers.reduce((n,s) => n+s.tools,0);
     const runtime = $('runtime'); runtime.dataset.state = 'online'; runtime.lastElementChild.textContent = '网关运行中';
     if (!online && $('feedback').textContent === '无法读取网关状态') flash('');
     online = true; render(data.servers, data.editable);
   } catch {
+    if (request.signal.aborted) return;
     online = false;
     $('runtime').dataset.state = 'offline'; $('runtime').lastElementChild.textContent = '网关未连接';
     $('add').disabled = true;
@@ -67,16 +96,34 @@ async function update() {
     elements.querySelectorAll('button').forEach((button) => { button.disabled = true; });
     lastInventory = '';
     flash('无法读取网关状态');
-  } finally { updatePending = false; }
+  } finally { if (statusRequest === request) statusRequest = undefined; }
 }
 function fields() {
   const stdio = $('transport').value === 'stdio';
   $('remote-fields').hidden = stdio; $('local-fields').hidden = !stdio;
   $('url').required = !stdio; $('command').required = stdio;
 }
-async function mutate(method, name, token, body) {
-  const res = await fetch(`/api/upstreams/${encodeURIComponent(name)}`, {method, headers:{Authorization:`Bearer ${token}`, 'Content-Type':'application/json'}, body});
+const auth = $('auth-dialog');
+$('auth-cancel').addEventListener('click', () => auth.close('cancel'));
+async function adminRequest(url, method, data, signal) {
+  const options = {method, signal, cache:'no-store', redirect:'error',
+    headers:{'X-Gateway-Dashboard':'1','Content-Type':'application/json'}, body:JSON.stringify(data)};
+  let res = await fetch(url, options);
+  if (res.status === 401) {
+    auth.returnValue = '';
+    auth.showModal();
+    await new Promise(resolve => auth.addEventListener('close',resolve,{once:true}));
+    const token = $('admin').value;
+    $('auth-form').reset();
+    if (auth.returnValue !== 'confirm') throw new Error('已取消授权');
+    options.headers.Authorization = `Bearer ${token}`;
+    res = await fetch(url, options);
+  }
   if (!res.ok) throw new Error((await res.text()).trim() || `HTTP ${res.status}`);
+  return res;
+}
+function mutate(method, name, data) {
+  return adminRequest(`/api/upstreams/${encodeURIComponent(name)}`,method,data);
 }
 function parseField(id, kind) {
   const text = $(id).value.trim(); if (!text) return undefined;
@@ -101,78 +148,87 @@ $('service-form').addEventListener('submit', async (event) => {
     const type = $('transport').value;
     const payload = type === 'stdio' ? {type, command:$('command').value.trim(), args:parseField('args','array'), env:parseField('env','object'), cwd:$('cwd').value.trim()} : {type, url:$('url').value.trim(), headers:parseField('headers','object')};
     const name = $('name').value.trim();
-    await mutate('POST',name,$('admin').value,JSON.stringify(payload));
+    payload.disabled = !$('enable-on-add').checked;
+    await mutate('POST',name,payload);
     editor.close(); flash(`已添加 ${name}`); await update();
   } catch (error) { $('form-error').textContent = error.message; }
   finally { $('save').disabled = false; }
 });
 $('remove-form').addEventListener('submit', async (event) => {
   event.preventDefault(); $('remove-error').textContent = ''; $('remove-submit').disabled = true;
-  try {await mutate('DELETE',selected,$('remove-token').value);removal.close();flash(`已移除 ${selected}`);await update();}
+  try {await mutate('DELETE',selected);removal.close();flash(`已移除 ${selected}`);await update();}
   catch (error) {$('remove-error').textContent = error.message;}
   finally {$('remove-submit').disabled = false;}
 });
 const tokenDialog = $('token-dialog');
 const tokenValue = $('token-value');
+const newToken = $('new-token');
 let tokenRequest;
 function clearTokenDialog() {
   tokenRequest?.abort();
   tokenRequest = undefined;
-  $('token-form').reset();
-  tokenValue.value = '';
+  tokenValue.value = newToken.value = '';
   $('token-result').hidden = true;
-  $('token-view').disabled = false;
-  $('token-rotate').disabled = true;
+  $('token-preview').hidden = true;
+  $('token-generate').disabled = true;
+  $('token-update').disabled = true;
   $('token-error').textContent = '';
   $('token-result-status').textContent = '';
 }
 async function requestToken(method) {
   const request = new AbortController();
   tokenRequest = request;
-  $('token-view').disabled = true;
-  $('token-rotate').disabled = true;
+  $('token-generate').disabled = true;
+  $('token-update').disabled = true;
+  $('token-close').disabled = method === 'PUT';
   $('token-error').textContent = '';
-  $('token-result-status').textContent = '';
+  $('token-result-status').textContent = method === 'PUT' ? '正在更新…' : '正在读取…';
   try {
-    const response = await fetch('/api/token', {method, headers:{Authorization:`Bearer ${$('token-admin').value}`}, cache:'no-store', signal:request.signal});
-    if (!response.ok) throw new Error((await response.text()).trim() || `HTTP ${response.status}`);
+    const change = method === 'PUT' ? {current:tokenValue.value,token:newToken.value} : undefined;
+    const response = await adminRequest('/api/token', method, change, request.signal);
     const data = await response.json();
     if (tokenRequest !== request || !tokenDialog.open) return;
     tokenValue.value = data.token;
     $('token-result').hidden = false;
-    if (method === 'POST') $('token-result-status').textContent = '令牌已轮换，旧令牌已失效';
+    newToken.value = '';
+    $('token-preview').hidden = true;
+    $('token-result-status').textContent = method === 'PUT' ? '已更新，旧令牌已失效' : '';
     $('token-copy').focus();
   } catch (error) {
     if (tokenRequest !== request || !tokenDialog.open) return;
-    tokenValue.value = '';
-    $('token-result').hidden = true;
+    $('token-result-status').textContent = '';
     $('token-error').textContent = error.message;
-    $('token-admin').focus();
   } finally {
     if (tokenRequest === request) {
       tokenRequest = undefined;
-      $('token-view').disabled = false;
-      $('token-rotate').disabled = $('token-result').hidden;
+      $('token-close').disabled = false;
+      $('token-generate').disabled = !tokenValue.value;
+      $('token-update').disabled = !newToken.value;
     }
   }
 }
-$('token-open').addEventListener('click', () => {clearTokenDialog(); tokenDialog.showModal();});
+$('token-open').addEventListener('click', () => {clearTokenDialog(); tokenDialog.showModal(); requestToken('GET');});
 $('token-close').addEventListener('click', () => tokenDialog.close());
+tokenDialog.addEventListener('cancel', (event) => {if ($('token-close').disabled) event.preventDefault();});
 tokenDialog.addEventListener('close', clearTokenDialog);
-$('token-admin').addEventListener('input', () => {
-  tokenRequest?.abort(); tokenRequest = undefined;
-  tokenValue.value = ''; $('token-result').hidden = true; $('token-view').disabled = false; $('token-rotate').disabled = true;
+$('token-generate').addEventListener('click', () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  newToken.value = Array.from(bytes, b => b.toString(16).padStart(2,'0')).join('');
+  $('token-preview').hidden = false;
+  $('token-update').disabled = false;
   $('token-error').textContent = ''; $('token-result-status').textContent = '';
 });
-$('token-form').addEventListener('submit', (event) => {event.preventDefault(); if (!tokenRequest) requestToken('GET');});
-$('token-rotate').addEventListener('click', () => {
-  if (window.confirm('轮换后，旧令牌立即失效，已连接的客户端可能需要重新连接。确定轮换？')) requestToken('POST');
+$('token-update').addEventListener('click', () => {
+  if (window.confirm('更新后，旧令牌和含旧令牌的链接会立即失效。确定更新？')) requestToken('PUT');
 });
-$('token-copy').addEventListener('click', async () => {
-  try {await navigator.clipboard.writeText(tokenValue.value); $('token-result-status').textContent = '已复制令牌';}
-  catch {tokenValue.select(); $('token-result-status').textContent = '未能访问剪贴板';}
-});
+for (const [id, field] of [['token-copy',tokenValue],['new-copy',newToken]]) {
+  $(id).append($('copy').firstElementChild.cloneNode(true));
+  $(id).addEventListener('click', async () => {
+    try {await navigator.clipboard.writeText(field.value); $('token-result-status').textContent = `已${$(id).title}`;}
+    catch {field.select(); $('token-result-status').textContent = '未能访问剪贴板';}
+  });
+}
 
 update();
-setInterval(() => {if (!document.hidden) update();}, 1800);
+setInterval(() => {if (!document.hidden && !statusRequest) update();}, 1800);
 document.addEventListener('visibilitychange', () => {if (!document.hidden) update();});

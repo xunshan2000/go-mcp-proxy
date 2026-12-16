@@ -8,6 +8,6 @@ import (
 	"log/slog"
 )
 
-func withTray(context.Context, string, *slog.Logger, func(context.Context) error) error {
+func withTray(context.Context, string, config, *slog.Logger) error {
 	return errors.New("-tray is available only on Windows")
 }

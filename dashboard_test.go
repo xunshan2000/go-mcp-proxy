@@ -19,7 +19,8 @@ func TestDashboardConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := newGateway(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	h := dashboard(g, path, c, newHTTPAccess(c.Token))
+	t.Cleanup(g.close)
+	h := dashboard(t.Context(), g, path, c, newHTTPAccess(c.Token))
 	check := func(method, uri, origin, key, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "http://127.0.0.1:9090"+uri, strings.NewReader(body))
@@ -61,7 +62,7 @@ func TestDashboardConfiguration(t *testing.T) {
 	disabled := c
 	disabled.AllowURLToken = false
 	w := httptest.NewRecorder()
-	dashboard(g, path, disabled, newHTTPAccess(c.Token)).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9090/mcp/"+c.Token, nil))
+	dashboard(t.Context(), g, path, disabled, newHTTPAccess(c.Token)).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9090/mcp/"+c.Token, nil))
 	if w.Code != 404 {
 		t.Fatalf("URL access was exposed without opt-in: status %d", w.Code)
 	}
@@ -84,12 +85,27 @@ func TestDashboardConfiguration(t *testing.T) {
 	if readToken(check(http.MethodGet, "/api/token", "", c.AdminToken, "", 200)) != c.Token {
 		t.Fatal("admin cannot read current credential")
 	}
-	body := `{"type":"http","url":"https://example.test/mcp","headers":{"Authorization":"test-upstream-key"}}`
+	body := `{"type":"http","disabled":true,"url":"https://example.test/mcp","headers":{"Authorization":"test-upstream-key"}}`
 	check(http.MethodPost, "/api/upstreams/example", "", c.Token, body, 401)
 	check(http.MethodPost, "/api/upstreams/example", "https://another.example", c.AdminToken, body, 403)
 	check(http.MethodPost, "/api/upstreams/example", "http://127.0.0.1:9090", c.AdminToken, body, 204)
 	check(http.MethodPost, "/api/upstreams/example", "", c.AdminToken, body, 409)
+	check(http.MethodPatch, "/api/upstreams/example", "", c.Token, `{"disabled":false}`, 401)
+	check(http.MethodPatch, "/api/upstreams/example", "https://another.example", c.AdminToken, `{"disabled":false}`, 403)
+	check(http.MethodPatch, "/api/upstreams/missing", "", c.AdminToken, `{"disabled":false}`, 404)
+	for _, invalid := range []string{`{}`, `null`, `{"disabled":null}`, `{"disabled":"false"}`, `{"disabled":false,"url":"https://other.example"}`, `{"disabled":false} {}`} {
+		check(http.MethodPatch, "/api/upstreams/example", "", c.AdminToken, invalid, 400)
+	}
+	check(http.MethodPatch, "/api/upstreams/example", "", c.AdminToken, `{"disabled":true}`, 204)
 	status = check(http.MethodGet, "/api/status", "", "", "", 200)
+	var inventory struct{ Servers []serverStatus }
+	if err := json.Unmarshal(status.Body.Bytes(), &inventory); err != nil || len(inventory.Servers) != 1 ||
+		inventory.Servers[0] != (serverStatus{Name: "example", Transport: "http", Disabled: true}) {
+		t.Fatal("disabled service missing or misreported")
+	}
+	if len(g.workers) != 0 {
+		t.Fatal("disabled service started a worker")
+	}
 	if strings.Contains(status.Body.String(), "test-upstream-key") {
 		t.Fatal("status exposed upstream credentials")
 	}
@@ -101,7 +117,7 @@ func TestDashboardConfiguration(t *testing.T) {
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved.Servers["example"].Headers["Authorization"] != "test-upstream-key" {
+	if !saved.Servers["example"].Disabled || saved.Servers["example"].Headers["Authorization"] != "test-upstream-key" {
 		t.Fatal("admin addition not persisted")
 	}
 	check(http.MethodGet, "/healthz", "", c.Token, "", 200)
@@ -119,12 +135,50 @@ func TestDashboardConfiguration(t *testing.T) {
 	if readToken(check(http.MethodGet, "/api/token", "", c.AdminToken, "", 200)) != next {
 		t.Fatal("rotated credential was not persisted")
 	}
+	candidate := randomToken()
+	change := `{"current":"` + next + `","token":"` + candidate + `"}`
+	check(http.MethodPut, "/api/token", "", next, change, 401)
+	check(http.MethodPut, "/api/token", "https://another.example", c.AdminToken, change, 403)
+	check(http.MethodPut, "/api/token", "", c.AdminToken, `{}`, 400)
+	check(http.MethodPut, "/api/token", "", c.AdminToken, `{"current":"`+next+`","token":"`+c.AdminToken+`"}`, 400)
+	check(http.MethodPut, "/api/token", "", c.AdminToken, `{"current":"stale","token":"`+candidate+`"}`, 409)
+	check(http.MethodGet, "/healthz", "", next, "", 200)
+	if readToken(check(http.MethodPut, "/api/token", "", c.AdminToken, change, 200)) != candidate {
+		t.Fatal("update did not apply the previewed token")
+	}
+	check(http.MethodGet, "/healthz", "", next, "", 401)
+	check(http.MethodGet, "/healthz", "", candidate, "", 200)
 	check(http.MethodDelete, "/api/upstreams/example", "", c.AdminToken, "", 204)
+	if len(g.inventory()) != 0 {
+		t.Fatal("deleted disabled service still present")
+	}
 	current, err := readConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(current.Servers) != 0 {
 		t.Fatal("admin deletion not persisted")
+	}
+}
+
+func TestLocalDashboardRejectsUntrustedClients(t *testing.T) {
+	cfg := config{Listen: "127.0.0.1:19090", Token: randomToken(), AdminToken: randomToken()}
+	g := newGateway(slog.Default())
+	h := dashboard(t.Context(), g, "", cfg, newHTTPAccess(cfg.Token))
+	for _, addr := range []string{"192.0.2.1:1234", "127.0.0.1:0"} {
+		for _, header := range []string{"", "X-Forwarded-For", "Via", "Forwarded"} {
+			req := httptest.NewRequest(http.MethodGet, "http://"+cfg.Listen+"/api/token", nil)
+			req.RemoteAddr = addr
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("X-Gateway-Dashboard", "1")
+			if header != "" {
+				req.Header.Set(header, "127.0.0.1")
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("unverified client %s with %q: got %d", addr, header, w.Code)
+			}
+		}
 	}
 }

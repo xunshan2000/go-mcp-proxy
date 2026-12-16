@@ -24,11 +24,13 @@ const refreshInterval = 15 * time.Second
 var identity = &mcp.Implementation{Name: "go-mcp-proxy", Version: gatewayVersion}
 
 type gateway struct {
-	server  *mcp.Server
-	logger  *slog.Logger
-	mu      sync.Mutex
-	workers map[string]*worker
-	wg      sync.WaitGroup
+	server   *mcp.Server
+	logger   *slog.Logger
+	configMu sync.Mutex // Serialize dashboard edits with periodic config reloads.
+	mu       sync.Mutex
+	workers  map[string]*worker
+	disabled map[string]string // Name to transport; disabled services have no worker.
+	wg       sync.WaitGroup
 }
 
 type worker struct {
@@ -41,7 +43,7 @@ type worker struct {
 }
 
 func newGateway(logger *slog.Logger) *gateway {
-	g := &gateway{logger: logger, workers: make(map[string]*worker)}
+	g := &gateway{logger: logger, workers: make(map[string]*worker), disabled: make(map[string]string)}
 	g.server = mcp.NewServer(identity, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{
 			Tools:     &mcp.ToolCapabilities{ListChanged: true},
@@ -56,6 +58,10 @@ func newGateway(logger *slog.Logger) *gateway {
 func (g *gateway) reconcile(ctx context.Context, specs map[string]upstream) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	clear(g.disabled)
 	for name, w := range g.workers {
 		if s, ok := specs[name]; !ok || !reflect.DeepEqual(w.spec, s) {
 			delete(g.workers, name)
@@ -64,6 +70,10 @@ func (g *gateway) reconcile(ctx context.Context, specs map[string]upstream) {
 		}
 	}
 	for name, s := range specs {
+		if s.Disabled {
+			g.disabled[name] = s.Type
+			continue
+		}
 		if _, ok := g.workers[name]; ok {
 			continue
 		}

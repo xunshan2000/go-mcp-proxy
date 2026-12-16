@@ -74,6 +74,9 @@ func run(ctx context.Context, args []string, logger *slog.Logger) (runErr error)
 	if err != nil {
 		return err
 	}
+	if *tray {
+		return withTray(ctx, *path, cfg, logger)
+	}
 	g := newGateway(logger)
 	defer g.close()
 	switch args[0] {
@@ -81,7 +84,11 @@ func run(ctx context.Context, args []string, logger *slog.Logger) (runErr error)
 		fmt.Printf("valid configuration: %d upstreams\n", len(cfg.Servers))
 		return nil
 	case "serve":
-		return serve(ctx, g, *path, cfg, *tray)
+		listener, err := net.Listen("tcp", cfg.Listen)
+		if err != nil {
+			return err
+		}
+		return serveListener(ctx, g, listener, *path, cfg)
 	case "stdio":
 		return stdio(ctx, g, cfg)
 	case "inspect":
@@ -111,27 +118,13 @@ func mountMCP(mux *http.ServeMux, g *gateway, access *httpAccess, allowURLToken 
 	}), false))
 }
 
-func serve(ctx context.Context, g *gateway, path string, cfg config, tray bool) error {
-	listener, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		return err
-	}
-	if tray {
-		defer listener.Close()
-		return withTray(ctx, "http://"+cfg.Listen+"/", g.logger, func(ctx context.Context) error {
-			return serveListener(ctx, g, listener, path, cfg)
-		})
-	}
-	return serveListener(ctx, g, listener, path, cfg)
-}
-
 func serveListener(ctx context.Context, g *gateway, listener net.Listener, path string, cfg config) error {
 	defer listener.Close()
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
 	g.reconcile(life, cfg.Servers)
 	access := newHTTPAccess(cfg.Token)
-	srv := &http.Server{Handler: dashboard(g, path, cfg, access), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return life }}
+	srv := &http.Server{Handler: dashboard(life, g, path, cfg, access), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return life }}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(listener) }()
 	g.logger.Info("gateway listening", "address", cfg.Listen)
@@ -146,10 +139,15 @@ func serveListener(ctx context.Context, g *gateway, listener net.Listener, path 
 		case err := <-done:
 			return err
 		case <-ticks.C:
+			g.configMu.Lock()
 			next, err := readConfig(path)
 			if err == nil && (next.Listen != cfg.Listen || next.Token != access.current.Load().value || next.AdminToken != cfg.AdminToken || next.AllowURLToken != cfg.AllowURLToken) {
 				err = errors.New("listen or authentication changed outside the dashboard; restart required")
 			}
+			if err == nil {
+				g.reconcile(life, next.Servers)
+			}
+			g.configMu.Unlock()
 			if err != nil {
 				if err.Error() != lastError {
 					g.logger.Warn("retaining last valid config", "error", err)
@@ -158,7 +156,6 @@ func serveListener(ctx context.Context, g *gateway, listener net.Listener, path 
 				continue
 			}
 			lastError = ""
-			g.reconcile(life, next.Servers)
 		}
 	}
 }

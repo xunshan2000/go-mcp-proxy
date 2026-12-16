@@ -15,17 +15,18 @@ go build -trimpath -o go-mcp-proxy.exe .
 
 macOS / Linux 使用 `go build -trimpath -o go-mcp-proxy .` 和 `./go-mcp-proxy serve`。托盘仅支持 Windows。
 
-打开 [管理界面](http://127.0.0.1:19090/)。首次启动会创建 `~/.go-mcp-proxy/config.json`（Windows：`%USERPROFILE%\.go-mcp-proxy\config.json`），并生成互相独立的 HTTP 令牌和管理令牌。点击「添加服务」，使用该文件中的 `adminToken` 授权；已有配置不会被覆盖。
+打开 [管理界面](http://127.0.0.1:19090/)。首次启动会创建 `~/.go-mcp-proxy/config.json`（Windows：`%USERPROFILE%\.go-mcp-proxy\config.json`），并生成互相独立的 HTTP 令牌和管理令牌。Windows 下，同一用户用 Edge、Chrome 等支持的浏览器直接访问本机 IPv4 监听地址即可管理。其他环境或身份校验失败时，请使用该文件中的 `adminToken` 授权。
 
 - `stdio` 上游填写可执行程序、参数数组，可选环境变量和工作目录。
 - Streamable HTTP 或 SSE 上游填写地址和所需请求头；仅接受 HTTPS 或回环地址上的 HTTP。
+- 添加时可以取消「添加后立即启用」。列表开关可随时启停服务，停用后保留配置、停止连接并撤下对应工具、提示和资源。也可在 `mcpServers` 的对应服务中设置 `"disabled": true`。省略时默认启用，停用不计入连接故障。
 - 可参考 [上游配置样例](upstreams.example.json)。把样例的 `mcpServers` 合并到本机配置，替换示例内容，保留自动生成的令牌。完整字段见 [英文配置表](README.md#configuration)。
 
 ## 连接客户端
 
 **本机优先用 `stdio`。** 命令填控制台版 `go-mcp-proxy.exe` 的绝对路径，参数只填 `stdio`。Codex、Claude Code 的登记命令及 omp 配置例子见 [客户端接入](README.md#connect-clients)；T3 Code 在环境级 MCP 设置登记同一个命令。转接程序会读取正在运行的网关地址和令牌；使用自定义配置文件时，参数改为 `stdio -config <配置文件>`。
 
-**直接用 HTTP。** 地址为 `http://127.0.0.1:19090/mcp`，请求头为 `Authorization: Bearer <HTTP令牌>`。在管理界面点「HTTP 令牌」，输入管理令牌后可查看、复制或随机轮换。
+**直接用 HTTP。** 地址为 `http://127.0.0.1:19090/mcp`，请求头为 `Authorization: Bearer <HTTP令牌>`。点击「查看当前令牌」即可查看和复制。「随机生成新令牌」只生成预览，点击「更新」并确认后才会使旧令牌失效。关闭弹窗会丢弃未提交的令牌。
 
 **URL 令牌兼容模式。** 只有客户端不能设置请求头时才建议启用。在配置里加 `"allowURLToken": true` 并重启，然后使用 `http://127.0.0.1:19090/mcp/<HTTP令牌>`，该路由不应再带 Authorization 请求头。轮换后旧令牌和旧链接立即失效；直连 HTTP 的客户端需更新凭据，`stdio` 客户端重开会话即可读取新令牌。不要在聊天、截图、工单或日志中分享完整 URL。
 
@@ -44,7 +45,9 @@ $gatewayLog = Join-Path $dir 'gateway.log'
 Start-Process -FilePath $server -ArgumentList "serve -tray -log-file `"$gatewayLog`""
 ```
 
-托盘图标 **MCP Gateway** 的菜单里有「打开管理界面」。Windows 可能会把图标折叠在通知区域的隐藏图标中。要登录自启，可在任务计划程序添加当前用户的「登录时」触发器，程序直接指向无控制台版，不要经 `cmd.exe` 包装。完整参数见 [Windows 启动说明](README.md#windows-tray-and-login-startup)。同一地址只运行一个实例，关浏览器或客户端不会关闭网关。
+右键点击托盘图标 **MCP Gateway**，可选择「打开管理界面」或「重启网关」。重启会重新读取配置，断开现有会话并重新连接已启用的上游。托盘进程和计划任务会继续运行。配置无效或新端口被占用时，网关会提示错误并继续使用原配置。
+
+Windows 可能会把图标折叠在通知区域的隐藏图标中。要登录自启，可在任务计划程序添加当前用户的「登录时」触发器，程序直接指向无控制台版，不要经 `cmd.exe` 包装。完整参数见 [Windows 启动说明](README.md#windows-tray-and-login-startup)。同一地址只运行一个实例，关浏览器或客户端不会关闭网关。
 
 ## 日常维护
 

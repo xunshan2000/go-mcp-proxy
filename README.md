@@ -16,10 +16,10 @@ go build -trimpath -o go-mcp-proxy.exe .
 On macOS or Linux, build with `go build -trimpath -o go-mcp-proxy .` and run `./go-mcp-proxy serve`. The tray is Windows-only.
 
 1. Open [the dashboard](http://127.0.0.1:19090/). On first launch, the gateway creates `~/.go-mcp-proxy/config.json` with distinct random HTTP and administrator tokens. On Windows the directory is `%USERPROFILE%\.go-mcp-proxy`.
-2. Choose **添加服务** (Add server). Use the `adminToken` from that local file for dashboard management. For an upstream that runs as a process, enter its executable and argument array; for a remote MCP server, enter its endpoint and any required headers.
+2. Choose **添加服务** (Add server). Supported Windows browsers running as the gateway user can manage the dashboard directly at its configured IPv4 loopback address. Otherwise, enter `adminToken` from the local file when prompted. For a local process, enter its executable and argument array; for a remote server, enter its endpoint and any required headers. Clear **添加后立即启用** to save a service without starting it.
 3. Register the gateway using [one of the connection methods below](#connect-clients). New upstreams do not need separate client entries. An already connected client may need a refresh if it does not process MCP list-change notifications.
 
-The dashboard currently uses Simplified Chinese. **HTTP 令牌** manages the MCP credential, **随机轮换** replaces it, and **打开管理界面** opens the dashboard from the Windows tray.
+The dashboard uses Simplified Chinese. Each service has an on/off switch. **查看当前令牌** reveals the HTTP token, **随机生成新令牌** generates a preview, and **更新** applies it after confirmation. Closing the dialog discards an unapplied preview.
 
 ## Connect clients
 
@@ -51,7 +51,7 @@ For omp, add this entry to the active profile's `mcp.json` (default: `~/.omp/age
 
 ### Streamable HTTP
 
-Use `http://127.0.0.1:19090/mcp` and send `Authorization: Bearer <HTTP_TOKEN>`. Read the token from the local configuration or open **HTTP 令牌** in the dashboard and enter the separate administrator token to reveal it.
+Use `http://127.0.0.1:19090/mcp` and send `Authorization: Bearer <HTTP_TOKEN>`. Read the token from the local configuration or select **查看当前令牌** in the dashboard.
 
 If a client cannot set an authorization header, set `"allowURLToken": true` in the local configuration and restart. The endpoint becomes `http://127.0.0.1:19090/mcp/<HTTP_TOKEN>`; omit the authorization header on this route. This compatibility mode is off by default. **Treat the entire URL as a credential.** It can appear in client configuration, browser history, and proxy logs. Query-string tokens are not supported.
 
@@ -65,10 +65,11 @@ The gateway is loopback-only. ChatGPT's cloud service cannot connect to `127.0.0
 | --- | --- |
 | `listen` | Numeric loopback address and port. Default: `127.0.0.1:19090`. |
 | `token` | HTTP credential. It is independent from `adminToken`. |
-| `adminToken` | Enables adding/removing upstreams and revealing/rotating the HTTP credential. Omit only to disable dashboard management. |
+| `adminToken` | Enables dashboard management. Used for authorization when local browser verification is unavailable. Omit to disable management. |
 | `allowURLToken` | Opt-in for `/mcp/<token>`; the token must use 32–128 URL-safe letters, digits, `_`, or `-`. |
 | `mcpServers` | Map of upstream IDs to definitions. IDs start with a lowercase letter and contain lowercase letters, digits, and single hyphen separators, up to 48 characters. |
 | `type` | `stdio`, `http` (Streamable HTTP), or `sse` (legacy, upstream only). |
+| `disabled` | Set `true` on an upstream to keep its configuration without connecting, publishing tools, prompts or resources, or affecting health checks. Defaults to `false`. |
 | `command`, `args`, `env`, `cwd` | Subprocess settings for `stdio`. Prefer an absolute executable path. |
 | `url`, `headers` | Remote upstream settings. Use HTTPS or loopback HTTP. Redirects are not followed. |
 | `startupTimeoutMs`, `callTimeoutMs` | Per-upstream deadlines. Defaults: 30 s and 60 s. |
@@ -97,6 +98,8 @@ $server = (Resolve-Path '.\go-mcp-proxy-server.exe').Path
 $gatewayLog = Join-Path $dir 'gateway.log'
 Start-Process -FilePath $server -ArgumentList "serve -tray -log-file `"$gatewayLog`""
 ```
+
+Right-click **MCP Gateway** and select **重启网关** (Restart gateway) to reread the configuration, disconnect existing sessions and reconnect enabled upstreams. The tray process and scheduled task stay running. If the configuration is invalid or a new port is already in use, the gateway keeps serving its current configuration.
 
 For automatic startup, create a task in Windows Task Scheduler with an **At log on** trigger for your account and **Run only when user is logged on**. Set its program to the full path of `go-mcp-proxy-server.exe` and its arguments to `serve -tray -log-file "<absolute path to gateway.log>"`. Stop any manually started instance before you start the scheduled one. The tray icon may be in the notification area's overflow menu. Closing a browser or MCP client does not stop the scheduled gateway.
 
