@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -9,10 +10,87 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestRefreshToolGrants(t *testing.T) {
+	var grant atomic.Bool
+	upstreamServer := fixture("dynamic")
+	// Simulate a permission-filtered tools/list with no change notification.
+	upstreamServer.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if list, ok := res.(*mcp.ListToolsResult); ok && err == nil && grant.Load() {
+				tool := *list.Tools[0]
+				tool.Name = "new_grant"
+				list.Tools = []*mcp.Tool{&tool}
+			}
+			return res, err
+		}
+	})
+	up := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return upstreamServer
+	}, nil))
+	defer up.Close()
+	g := newGateway(slog.Default())
+	defer g.close()
+	cfg := config{Listen: "127.0.0.1:9090", AdminToken: randomToken(), Token: randomToken()}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	g.reconcile(ctx, map[string]upstream{"dynamic": {Type: "http", URL: up.URL, DisableStandaloneSSE: true}})
+	for !g.inventory()[0].Ready {
+		select {
+		case <-ctx.Done():
+			t.Fatal("upstream not ready")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	before := g.inventory()[0]
+	h := dashboard(ctx, g, "", cfg, newHTTPAccess(cfg.Token))
+	refresh := func(key, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, "POST", "http://"+cfg.Listen+"/api/tools/refresh", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("refresh status %d, want %d", w.Code, want)
+		}
+		return w.Body.String()
+	}
+	grant.Store(true)
+	const target = `{"server":"dynamic"}`
+	refresh(cfg.Token, target, 401)
+	refresh(cfg.AdminToken, `{}`, 400)
+	refresh(cfg.AdminToken, `{"server":"missing"}`, 200)
+	if g.toolInventory()[0].Name != "identify" {
+		t.Fatal("unrelated refresh changed tools")
+	}
+	var result struct {
+		Tools  []toolInfo
+		Count  int
+		Failed []string
+	}
+	if err := json.Unmarshal([]byte(refresh(cfg.AdminToken, target, 200)), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Count != 1 || len(result.Failed) != 0 || len(result.Tools) != 1 || result.Tools[0].Name != "new_grant" {
+		t.Fatalf("refresh did not publish changed permissions: %+v", result)
+	}
+	after := g.inventory()[0]
+	if before.ToolsChanged == after.ToolsChanged || before.Tools != after.Tools {
+		t.Fatal("same-size replacement not reflected in status")
+	}
+	grant.Store(false)
+	refresh(cfg.AdminToken, `{"server":""}`, 200)
+	if g.toolInventory()[0].Name != "identify" {
+		t.Fatal("refresh all did not remove revoked grant")
+	}
+}
 
 func TestDashboardTools(t *testing.T) {
 	cfg := config{Listen: "127.0.0.1:9090", AdminToken: randomToken(), Token: randomToken()}

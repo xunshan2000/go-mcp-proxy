@@ -130,6 +130,9 @@ async function update() {
     const runtime = $('runtime'); runtime.dataset.state = 'online'; runtime.lastElementChild.textContent = '网关运行中';
     if (!online && $('feedback').textContent === '无法读取网关状态') flash('');
     online = true; inventory = data; render();
+    if (toolsDialog.open && !toolRequest && !auth.open && catalogVersion !== toolVersion()) {
+      loadTools('auto');
+    }
   } catch {
     if (request.signal.aborted) return;
     online = false;
@@ -149,11 +152,12 @@ function fields() {
 }
 const auth = $('auth-dialog');
 $('auth-cancel').addEventListener('click', () => auth.close('cancel'));
-async function adminRequest(url, method, data, signal) {
+async function adminRequest(url, method, data, signal, prompt = true) {
   const options = {method, signal, cache:'no-store', redirect:'error',
     headers:{'X-Gateway-Dashboard':'1','Content-Type':'application/json'}, body:JSON.stringify(data)};
   let res = await fetch(url, options);
   if (res.status === 401) {
+    if (!prompt) throw new Error('工具已变更，请手动刷新');
     auth.returnValue = '';
     auth.showModal();
     await new Promise(resolve => auth.addEventListener('close',resolve,{once:true}));
@@ -175,6 +179,10 @@ const toolServer = $('tool-server');
 const toolList = $('tool-list');
 let catalog = [];
 let toolRequest;
+let catalogVersion;
+function toolVersion() {
+  return JSON.stringify(inventory.servers.map(s => [s.name, s.ready, s.toolsChanged]));
+}
 
 function renderTools() {
   const query = toolSearch.value.trim().toLowerCase();
@@ -183,6 +191,7 @@ function renderTools() {
     [tool.server, tool.name, tool.title, tool.callName, tool.description].some(value => value?.toLowerCase().includes(query)));
   $('tool-total').textContent = `${results.length} 个工具`;
   $('tool-feedback').textContent = '';
+  $('tool-feedback').dataset.error = 'false';
   const fragment = document.createDocumentFragment();
   if (!results.length) {
     const empty = document.createElement('li');
@@ -239,31 +248,71 @@ function renderTools() {
   toolList.scrollTop = 0;
 }
 
-async function showTools(server = '') {
-  const request = new AbortController();
-  toolRequest = request;
+function showTools(server = '') {
   toolSearch.value = '';
   toolServer.replaceChildren(new Option('全部服务', ''));
-  toolServer.disabled = true;
+  if (server) toolServer.add(new Option(server, server, true, true));
   $('tool-total').textContent = '正在读取工具…';
   $('tool-feedback').textContent = '';
   toolsDialog.showModal();
+  loadTools('open');
+}
+
+async function loadTools(mode) {
+  const request = new AbortController();
+  toolRequest = request;
+  const manual = mode === 'manual';
+  const server = toolServer.value;
+  catalogVersion = toolVersion();
+  const refresh = $('tools-refresh');
+  const feedback = $('tool-feedback');
+  refresh.disabled = true;
+  refresh.setAttribute('aria-busy','true');
+  toolServer.disabled = true;
+  feedback.dataset.error = 'false';
+  if (manual) feedback.textContent = '正在刷新…';
   try {
-    const res = await adminRequest('/api/tools', 'GET', undefined, request.signal);
-    const tools = await res.json();
+    const res = manual
+      ? await adminRequest('/api/tools/refresh', 'POST', {server}, request.signal)
+      : await adminRequest('/api/tools', 'GET', undefined, request.signal, mode !== 'auto');
+    const data = await res.json();
     if (request !== toolRequest || !toolsDialog.open) return;
+    const tools = manual ? data.tools : data;
+    const changed = mode === 'open' || JSON.stringify(catalog) !== JSON.stringify(tools);
     catalog = tools;
-    const servers = new Set(tools.map(tool => tool.server));
+    const servers = new Set(inventory.servers.filter(s => s.ready).map(s => s.name));
+    for (const tool of tools) servers.add(tool.server);
     if (server) servers.add(server);
+    toolServer.replaceChildren(new Option('全部服务', ''));
     for (const name of servers) toolServer.add(new Option(name, name));
     toolServer.value = server;
-    toolServer.disabled = false;
-    renderTools();
+    if (changed) {
+      const scroll = toolList.scrollTop;
+      renderTools();
+      if (mode !== 'open') toolList.scrollTop = scroll;
+    }
+    if (manual) {
+      feedback.dataset.error = String(!data.count || data.failed.length > 0);
+      feedback.textContent = !data.count ? '暂无已连接的服务' :
+        data.failed.length ? `刷新失败：${data.failed.join('、')}` : '已刷新';
+      update();
+    }
   } catch (error) {
-    if (!request.signal.aborted) $('tool-total').textContent = error.message;
+    if (request.signal.aborted) return;
+    if (mode === 'open') $('tool-total').textContent = '';
+    feedback.dataset.error = 'true';
+    feedback.textContent = error.message;
+  } finally {
+    if (request === toolRequest) {
+      toolRequest = undefined;
+      toolServer.disabled = false;
+      refresh.disabled = false;
+      refresh.setAttribute('aria-busy','false');
+    }
   }
 }
 $('tools-open').addEventListener('click', () => showTools());
+$('tools-refresh').addEventListener('click', () => loadTools('manual'));
 $('tools-close').addEventListener('click', () => toolsDialog.close());
 toolsDialog.addEventListener('close', () => {
   toolRequest?.abort();

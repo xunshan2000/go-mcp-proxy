@@ -44,10 +44,15 @@ button.count:hover,#tools-open:hover span:last-child{text-decoration:underline;t
 #tools-dialog[open]{display:flex;flex-direction:column}
 .tools-heading,.tools-summary,.tool-heading,.tool-call{display:flex;align-items:center;justify-content:space-between;gap:.7rem}
 .tools-heading{padding:.75rem 1rem .5rem 1.25rem}
+.tools-heading h2{margin-right:auto}
+#tools-refresh[aria-busy=true] svg{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 .tools-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(10rem,34%);gap:.65rem;padding-inline:1.25rem}
 .tools-filters>*{min-width:0;font-size:.9rem}
 .tools-summary{font-size:.8125rem;color:var(--muted);padding:.65rem 1.25rem;border-bottom:1px solid var(--line)}
-#tool-feedback{color:var(--green)}
+#tool-feedback{color:var(--green);overflow-wrap:anywhere;text-align:right}
+#tool-feedback[data-error=true]{color:var(--red)}
+#tool-total{flex:none}
 #tool-list{list-style:none;overflow-y:auto;overscroll-behavior:contain;margin:0;padding:0 1.25rem;overflow-wrap:anywhere;scrollbar-gutter:stable}
 #tool-list:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 #tool-list li{padding:.95rem 0 .45rem}

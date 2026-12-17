@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 //go:embed web
@@ -39,11 +40,12 @@ func localDashboardRequest(r *http.Request, listen string) bool {
 }
 
 type serverStatus struct {
-	Name      string `json:"name"`
-	Transport string `json:"transport"`
-	Disabled  bool   `json:"disabled"`
-	Ready     bool   `json:"ready"`
-	Tools     int    `json:"tools"`
+	Name         string `json:"name"`
+	Transport    string `json:"transport"`
+	Disabled     bool   `json:"disabled"`
+	Ready        bool   `json:"ready"`
+	Tools        int    `json:"tools"`
+	ToolsChanged int64  `json:"toolsChanged,omitzero"`
 }
 
 type toolInfo struct {
@@ -80,7 +82,7 @@ func (g *gateway) inventory() []serverStatus {
 	defer g.mu.Unlock()
 	rows := make([]serverStatus, 0, len(g.workers)+len(g.disabled))
 	for name, w := range g.workers {
-		rows = append(rows, serverStatus{Name: name, Transport: w.spec.Type, Ready: w.ready, Tools: len(w.published.tools)})
+		rows = append(rows, serverStatus{Name: name, Transport: w.spec.Type, Ready: w.ready, Tools: len(w.published.tools), ToolsChanged: w.toolsChanged})
 	}
 	for name, transport := range g.disabled {
 		rows = append(rows, serverStatus{Name: name, Transport: transport, Disabled: true})
@@ -124,6 +126,24 @@ func dashboard(life context.Context, g *gateway, path string, cfg config, access
 	mux.HandleFunc("GET /api/tools", admin(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(g.toolInventory())
+	}))
+	mux.HandleFunc("POST /api/tools/refresh", admin(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Server *string `json:"server"`
+		}
+		if !decodeBody(w, r, &input) || input.Server == nil || (*input.Server != "" && !upstreamName.MatchString(*input.Server)) {
+			http.Error(w, "请选择有效的上游服务", http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		count, failed := g.refreshCatalogs(ctx, *input.Server)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			Tools  []toolInfo `json:"tools"`
+			Count  int        `json:"count"`
+			Failed []string   `json:"failed"`
+		}{g.toolInventory(), count, failed})
 	}))
 	readCurrent := func(w http.ResponseWriter) (config, bool) {
 		current, err := readConfig(path)

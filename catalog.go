@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -116,6 +117,7 @@ func (g *gateway) publish(w *worker, cs *mcp.ClientSession, next catalog) {
 	prior := w.published
 	w.published = next
 	update(prior.tools, next.tools, func(t *mcp.Tool, key string) {
+		w.toolsChanged = time.Now().UnixMicro()
 		tool := *t
 		tool.Name = publicName(w.id, key)
 		g.server.AddTool(&tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -136,6 +138,7 @@ func (g *gateway) publish(w *worker, cs *mcp.ClientSession, next catalog) {
 			return result, nil
 		})
 	}, func(names ...string) {
+		w.toolsChanged = time.Now().UnixMicro()
 		g.server.RemoveTools(renameAll(names, func(s string) string { return publicName(w.id, s) })...)
 	})
 	update(prior.prompts, next.prompts, func(p *mcp.Prompt, key string) {

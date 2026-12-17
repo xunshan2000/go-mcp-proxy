@@ -23,6 +23,8 @@ The dashboard uses Simplified Chinese. The **全部** (All), **已启动** (Enab
 
 Select **可用工具** (Available tools) or a service's tool count to browse published tools. Search names and upstream descriptions, filter by service, and copy the exact names exposed to MCP clients. Browsing the catalog does not invoke tools.
 
+The gateway refreshes on upstream change notifications and every 15 seconds. The open catalog follows changes, including grants and revocations. Use its refresh button to check the selected service or all connected services immediately.
+
 ## Connect clients
 
 ### Local stdio (recommended)

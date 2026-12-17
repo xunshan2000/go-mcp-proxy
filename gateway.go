@@ -34,12 +34,14 @@ type gateway struct {
 }
 
 type worker struct {
-	g         *gateway
-	id        string
-	spec      upstream
-	cancel    context.CancelFunc
-	ready     bool
-	published catalog
+	g            *gateway
+	id           string
+	spec         upstream
+	cancel       context.CancelFunc
+	ready        bool
+	published    catalog
+	toolsChanged int64
+	refreshNow   chan chan bool
 }
 
 func newGateway(logger *slog.Logger) *gateway {
@@ -78,7 +80,7 @@ func (g *gateway) reconcile(ctx context.Context, specs map[string]upstream) {
 			continue
 		}
 		life, cancel := context.WithCancel(ctx)
-		w := &worker{g: g, id: name, spec: s, cancel: cancel}
+		w := &worker{g: g, id: name, spec: s, cancel: cancel, refreshNow: make(chan chan bool)}
 		g.workers[name] = w
 		g.wg.Go(func() { w.run(life) })
 	}
@@ -151,18 +153,25 @@ func (w *worker) refresh(ctx context.Context, cs *mcp.ClientSession, changed <-c
 	go func() { _ = cs.Wait(); close(closed) }()
 	timer := time.NewTicker(refreshInterval)
 	defer timer.Stop()
+	// Serialize manual refreshes with notifications and polling on this session.
+	var reply chan bool
 	for {
 		listCtx, cancel := context.WithTimeout(ctx, w.spec.startupTimeout())
 		cat, err := discover(listCtx, cs)
 		cancel()
-		if err != nil {
-			return err
-		}
 		w.g.mu.Lock()
-		if w.g.workers[w.id] == w {
+		publish := err == nil && w.g.workers[w.id] == w
+		if publish {
 			w.g.publish(w, cs, cat)
 		}
 		w.g.mu.Unlock()
+		if reply != nil {
+			reply <- publish
+			reply = nil
+		}
+		if err != nil {
+			return err
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -170,8 +179,42 @@ func (w *worker) refresh(ctx context.Context, cs *mcp.ClientSession, changed <-c
 			return mcp.ErrConnectionClosed
 		case <-timer.C:
 		case <-changed:
+		case reply = <-w.refreshNow:
 		}
 	}
+}
+
+func (g *gateway) refreshCatalogs(ctx context.Context, server string) (int, []string) {
+	g.mu.Lock()
+	var workers []*worker
+	for name, w := range g.workers {
+		if w.ready && (server == "" || name == server) {
+			workers = append(workers, w)
+		}
+	}
+	g.mu.Unlock()
+
+	failed := make([]string, len(workers))
+	var wg sync.WaitGroup
+	for i, w := range workers {
+		wg.Go(func() {
+			reply := make(chan bool, 1)
+			select {
+			case w.refreshNow <- reply:
+				select {
+				case ok := <-reply:
+					if ok {
+						return
+					}
+				case <-ctx.Done():
+				}
+			case <-ctx.Done():
+			}
+			failed[i] = w.id
+		})
+	}
+	wg.Wait()
+	return len(workers), slices.DeleteFunc(failed, func(name string) bool { return name == "" })
 }
 
 func (s upstream) transport(ctx context.Context) mcp.Transport {
