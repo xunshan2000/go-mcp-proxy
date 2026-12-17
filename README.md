@@ -21,6 +21,8 @@ On macOS or Linux, build with `go build -trimpath -o go-mcp-proxy .` and run `./
 
 The dashboard uses Simplified Chinese. The **全部** (All), **已启动** (Enabled) and **未启用** (Disabled) tabs filter services by their on/off switch. Enabled services include those reconnecting. **查看当前令牌** reveals the HTTP token, **随机生成新令牌** generates a preview, and **更新** applies it after confirmation. Closing the dialog discards an unapplied preview.
 
+Select **可用工具** (Available tools) or a service's tool count to browse published tools. Search names and upstream descriptions, filter by service, and copy the exact names exposed to MCP clients. Browsing the catalog does not invoke tools.
+
 ## Connect clients
 
 ### Local stdio (recommended)

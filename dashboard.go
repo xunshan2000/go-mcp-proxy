@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -43,6 +44,35 @@ type serverStatus struct {
 	Disabled  bool   `json:"disabled"`
 	Ready     bool   `json:"ready"`
 	Tools     int    `json:"tools"`
+}
+
+type toolInfo struct {
+	Server      string `json:"server"`
+	Name        string `json:"name"`
+	CallName    string `json:"callName"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description"`
+}
+
+func (g *gateway) toolInventory() []toolInfo {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	tools := []toolInfo{}
+	for _, server := range slices.Sorted(maps.Keys(g.workers)) {
+		published := g.workers[server].published.tools
+		for _, name := range slices.Sorted(maps.Keys(published)) {
+			t := published[name]
+			title := t.Title
+			if title == "" && t.Annotations != nil {
+				title = t.Annotations.Title
+			}
+			tools = append(tools, toolInfo{
+				Server: server, Name: name, CallName: publicName(server, name),
+				Title: title, Description: t.Description,
+			})
+		}
+	}
+	return tools
 }
 
 func (g *gateway) inventory() []serverStatus {
@@ -88,11 +118,13 @@ func dashboard(life context.Context, g *gateway, path string, cfg config, access
 				http.Error(w, "管理令牌不正确", http.StatusUnauthorized)
 				return
 			}
-			g.configMu.Lock()
-			defer g.configMu.Unlock()
 			next(w, r)
 		}
 	}
+	mux.HandleFunc("GET /api/tools", admin(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(g.toolInventory())
+	}))
 	readCurrent := func(w http.ResponseWriter) (config, bool) {
 		current, err := readConfig(path)
 		if err != nil || current.Listen != cfg.Listen || current.Token != access.current.Load().value || current.AdminToken != cfg.AdminToken {
@@ -110,6 +142,8 @@ func dashboard(life context.Context, g *gateway, path string, cfg config, access
 		return true
 	}
 	tokenAction := admin(func(w http.ResponseWriter, r *http.Request) {
+		g.configMu.Lock()
+		defer g.configMu.Unlock()
 		current, ok := readCurrent(w)
 		if !ok {
 			return
@@ -152,6 +186,8 @@ func dashboard(life context.Context, g *gateway, path string, cfg config, access
 			http.Error(w, "服务名称格式不正确", http.StatusBadRequest)
 			return
 		}
+		g.configMu.Lock()
+		defer g.configMu.Unlock()
 		current, ok := readCurrent(w)
 		if !ok {
 			return

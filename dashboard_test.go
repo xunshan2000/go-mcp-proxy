@@ -10,7 +10,52 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestDashboardTools(t *testing.T) {
+	cfg := config{Listen: "127.0.0.1:9090", AdminToken: randomToken(), Token: randomToken()}
+	g := newGateway(slog.Default())
+	g.workers["test-server"] = &worker{
+		spec:  upstream{Headers: map[string]string{"Authorization": "private-header"}},
+		ready: true,
+		published: catalog{tools: map[string]*mcp.Tool{
+			"search":    {Name: "search", Description: "Find documents", Title: "Search", InputSchema: map[string]string{"example": "private-input"}},
+			"read.item": {Name: "read.item", Annotations: &mcp.ToolAnnotations{Title: "Read item"}},
+		}},
+	}
+	g.disabled["paused"] = "stdio"
+	h := dashboard(t.Context(), g, "", cfg, newHTTPAccess(cfg.Token))
+	get := func(key string, want int) string {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), "GET", "http://"+cfg.Listen+"/api/tools", nil)
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("tools: status %d, cache %q", w.Code, w.Header().Get("Cache-Control"))
+		}
+		return w.Body.String()
+	}
+	get(cfg.Token, 401)
+	body := get(cfg.AdminToken, 200)
+	if strings.Contains(body, "private-") {
+		t.Fatal("tool list exposed configuration or schemas")
+	}
+	var tools []toolInfo
+	if err := json.Unmarshal([]byte(body), &tools); err != nil || len(tools) != 2 {
+		t.Fatalf("invalid catalog: %v", err)
+	}
+	if tools[0].CallName != publicName("test-server", "read.item") || tools[0].Title != "Read item" ||
+		tools[1] != (toolInfo{Server: "test-server", Name: "search", CallName: "test_server__search", Title: "Search", Description: "Find documents"}) {
+		t.Fatalf("unexpected catalog: %+v", tools)
+	}
+	g.workers["test-server"].published = catalog{}
+	if strings.TrimSpace(get(cfg.AdminToken, 200)) != "[]" {
+		t.Fatal("unpublished tools should disappear")
+	}
+}
 
 func TestDashboardConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")

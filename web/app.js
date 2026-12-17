@@ -89,7 +89,18 @@ function render() {
     button.title = `移除 ${item.name}`; button.setAttribute('aria-label', button.title);
     button.id = `remove-${item.name}`; button.disabled = !editable || pending;
     button.addEventListener('click', () => { selected = item.name; $('remove-name').textContent = item.name; $('remove-form').reset(); $('remove-error').textContent = ''; removal.showModal(); });
-    li.append(name, state, span(item.disabled ? '—' : `${item.tools} 个工具`, 'count'), toggle, button); fragment.append(li);
+    let count = span(item.disabled ? '—' : `${item.tools} 个工具`, 'count');
+    if (item.tools && inventory.editable) {
+      count = document.createElement('button');
+      count.type = 'button'; count.className = 'count'; count.id = `tools-${item.name}`;
+      count.textContent = `${item.tools} 个工具`;
+      count.title = `查看 ${item.name} 的工具`;
+      count.setAttribute('aria-label', `查看 ${item.name} 的 ${item.tools} 个工具`);
+      count.setAttribute('aria-haspopup', 'dialog');
+      count.disabled = !online || pending;
+      count.addEventListener('click', () => showTools(item.name));
+    }
+    li.append(name, state, count, toggle, button); fragment.append(li);
   }
   elements.replaceChildren(fragment);
   if (active) ($(active) ?? $('add')).focus({preventScroll:true});
@@ -115,6 +126,7 @@ async function update() {
     $('enabled-count').textContent = data.servers.length - disabled;
     $('disabled-count').textContent = disabled;
     $('tools').textContent = data.servers.reduce((n,s) => n+s.tools,0);
+    $('tools-open').disabled = !data.editable;
     const runtime = $('runtime'); runtime.dataset.state = 'online'; runtime.lastElementChild.textContent = '网关运行中';
     if (!online && $('feedback').textContent === '无法读取网关状态') flash('');
     online = true; inventory = data; render();
@@ -124,6 +136,7 @@ async function update() {
     $('runtime').dataset.state = 'offline'; $('runtime').lastElementChild.textContent = '网关未连接';
     $('add').disabled = true;
     $('token-open').disabled = true;
+    $('tools-open').disabled = true;
     elements.querySelectorAll('button').forEach((button) => { button.disabled = true; });
     lastInventory = '';
     flash('无法读取网关状态');
@@ -156,6 +169,111 @@ async function adminRequest(url, method, data, signal) {
 function mutate(method, name, data) {
   return adminRequest(`/api/upstreams/${encodeURIComponent(name)}`,method,data);
 }
+const toolsDialog = $('tools-dialog');
+const toolSearch = $('tool-search');
+const toolServer = $('tool-server');
+const toolList = $('tool-list');
+let catalog = [];
+let toolRequest;
+
+function renderTools() {
+  const query = toolSearch.value.trim().toLowerCase();
+  const results = catalog.filter(tool =>
+    (!toolServer.value || tool.server === toolServer.value) &&
+    [tool.server, tool.name, tool.title, tool.callName, tool.description].some(value => value?.toLowerCase().includes(query)));
+  $('tool-total').textContent = `${results.length} 个工具`;
+  $('tool-feedback').textContent = '';
+  const fragment = document.createDocumentFragment();
+  if (!results.length) {
+    const empty = document.createElement('li');
+    empty.className = 'empty';
+    empty.textContent = query ? '没有匹配的工具' : '暂无可用工具';
+    fragment.append(empty);
+  }
+  for (const tool of results) {
+    const row = document.createElement('li');
+    const heading = document.createElement('div');
+    heading.className = 'tool-heading';
+    const name = document.createElement('strong');
+    name.textContent = tool.name;
+    heading.append(name, span(tool.server, 'tool-source'));
+    const description = document.createElement('p');
+    const full = tool.description.trim() || tool.title || '上游未提供用途说明';
+    description.textContent = full;
+    row.append(heading, description);
+    const preview = full.match(/^(?:[^\n]{0,240})(?:\n[^\n]{0,120})?/u)[0].trimEnd();
+    if (preview.length < full.length) {
+      const expand = document.createElement('button');
+      expand.type = 'button'; expand.className = 'tool-expand';
+      const setExpanded = expanded => {
+        description.textContent = expanded ? full : `${preview}…`;
+        expand.textContent = expanded ? '收起' : '展开全文';
+        expand.setAttribute('aria-expanded', String(expanded));
+      };
+      setExpanded(false);
+      expand.addEventListener('click', () => setExpanded(expand.getAttribute('aria-expanded') !== 'true'));
+      row.append(expand);
+    }
+    const call = document.createElement('div');
+    call.className = 'tool-call';
+    const code = document.createElement('code');
+    code.textContent = tool.callName;
+    const copy = document.createElement('button');
+    copy.type = 'button'; copy.className = 'icon'; copy.title = '复制调用名';
+    copy.setAttribute('aria-label', `复制调用名 ${tool.callName}`);
+    copy.append($('copy').firstElementChild.cloneNode(true));
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(tool.callName);
+        $('tool-feedback').textContent = '已复制调用名';
+      } catch {
+        window.getSelection().selectAllChildren(code);
+        $('tool-feedback').textContent = '已选中调用名，请手动复制';
+      }
+    });
+    call.append(code, copy);
+    row.append(call);
+    fragment.append(row);
+  }
+  toolList.replaceChildren(fragment);
+  toolList.scrollTop = 0;
+}
+
+async function showTools(server = '') {
+  const request = new AbortController();
+  toolRequest = request;
+  toolSearch.value = '';
+  toolServer.replaceChildren(new Option('全部服务', ''));
+  toolServer.disabled = true;
+  $('tool-total').textContent = '正在读取工具…';
+  $('tool-feedback').textContent = '';
+  toolsDialog.showModal();
+  try {
+    const res = await adminRequest('/api/tools', 'GET', undefined, request.signal);
+    const tools = await res.json();
+    if (request !== toolRequest || !toolsDialog.open) return;
+    catalog = tools;
+    const servers = new Set(tools.map(tool => tool.server));
+    if (server) servers.add(server);
+    for (const name of servers) toolServer.add(new Option(name, name));
+    toolServer.value = server;
+    toolServer.disabled = false;
+    renderTools();
+  } catch (error) {
+    if (!request.signal.aborted) $('tool-total').textContent = error.message;
+  }
+}
+$('tools-open').addEventListener('click', () => showTools());
+$('tools-close').addEventListener('click', () => toolsDialog.close());
+toolsDialog.addEventListener('close', () => {
+  toolRequest?.abort();
+  toolRequest = undefined;
+  catalog = [];
+  toolList.replaceChildren();
+});
+toolSearch.addEventListener('input', renderTools);
+toolServer.addEventListener('change', renderTools);
+
 function parseField(id, kind) {
   const text = $(id).value.trim(); if (!text) return undefined;
   try {
